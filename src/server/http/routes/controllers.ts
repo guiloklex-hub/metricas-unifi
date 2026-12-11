@@ -222,8 +222,8 @@ export async function registerControllerRoutes(
           variantHint: detectVariantHint(res),
         },
       });
-    } catch (err) {
-      // Não devolver err.message cru: pode vazar topologia interna em
+    } catch {
+      // Não devolver a mensagem do erro crua: pode vazar topologia interna em
       // ambientes onde o admin é compromissado (XSS via outro caminho).
       reply.code(422).send({ ok: false, error: 'unreachable' });
     } finally {
