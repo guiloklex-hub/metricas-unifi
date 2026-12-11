@@ -22,7 +22,7 @@ jobs:
       - name: Install
         run: npm ci
       - name: Lint
-        run: npm run lint
+        run: npm run lint -- --diagnostic-level=error --max-diagnostics=200 # TEMP: diagnóstico
       - name: Typecheck
         run: npm run typecheck
       - name: Generate migrations (drift check)
