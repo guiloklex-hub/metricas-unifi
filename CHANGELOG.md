@@ -2,6 +2,111 @@
 
 Todas as mudanças notáveis aqui. Formato [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versionamento [SemVer](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- [`ecosystem.config.cjs`](ecosystem.config.cjs) na raiz do repositório, pré-configurado
+  para PM2 — alternativa a `systemd` para quem já opera outros serviços Node.
+  Usa `node --env-file=.env --import tsx` (Node ≥ 20.6) e força
+  `instances: 1` (cluster mode causaria coleta duplicada).
+- Seção "Opção 2 — PM2" em [docs/deployment.md](docs/deployment.md), com
+  comandos para boot persistente (`pm2 save && pm2 startup`).
+- Cenário híbrido em [docs/timescaledb-debian.md §7](docs/timescaledb-debian.md#7-configurar-pg_hbaconf-autenticação)
+  (`host` para `127.0.0.1`/`::1`) — útil para app + banco no mesmo servidor
+  conectando via TCP loopback sem TLS.
+- Env `COLLECTOR_WORKERS` (default `1`, max `16`): workers internos que
+  processam a fila em paralelo. Compartilham o claim atômico (`FOR UPDATE
+  SKIP LOCKED`), sem duplicar jobs. Recomendado subir para 3–5 quando há
+  10+ controllers ou alguns com timeout intermitente — evita que uma
+  falha de 10s atrase os demais.
+- **Edição de `variant` na UI/API:** o PATCH `/api/v1/controllers/:id`
+  agora aceita `variant: 'unifi-os' | 'classic' | null` (`null` re-arma
+  o auto-detect). A tela `/controllers` ganhou dropdown inline ao lado
+  do baseUrl. O formulário de **criação** (Adicionar controller) ganhou
+  o mesmo dropdown com 3 opções (`auto-detect` é o default). Útil quando
+  o auto-detect chega na resposta errada (raro, mas acontece com
+  controllers atrás de proxy/SSO).
+- **PATCH invalida UnifiClientPool quando muda `variant`/`insecureTls`:**
+  antes, mesmo trocando variant no banco, a app continuava usando a
+  instância antiga em memória (com cookie/csrf/variant do último login).
+  Agora o PATCH chama `pool.evict(id)` e re-enfileira `collect` para
+  validar a mudança imediatamente.
+
+### Fixed
+
+- [docs/deployment.md](docs/deployment.md): ordem dos passos do bare metal
+  estava errada (`npm ci --omit=dev` antes do `npm run build`); como `vite`
+  é dev-dependency, o build falhava com `sh: 1: vite: not found`. Agora o
+  doc instrui `npm ci && npm run build && npm prune --omit=dev`.
+- [docs/deployment.md](docs/deployment.md): adicionada nota explícita de que
+  `npm run start` direto **não carrega** `.env` (não há `dotenv` embutido).
+  Recomendações: `systemd` com `EnvironmentFile=`, PM2 com `--env-file=.env`,
+  ou `set -a; source .env; set +a` no shell.
+- **Rollup horário (`rollup_1h`) caía com `function max(boolean) does not
+  exist`.** Resíduo da migração SQLite→Postgres: `is_guest`/`is_wired`
+  viraram `boolean` real, mas o SQL do rollup ainda usava `MAX(...)`.
+  Trocado por `bool_or(...)` em
+  [src/server/db/queries/rollup.ts](src/server/db/queries/rollup.ts)
+  (3 ocorrências — VAP 1h, Client 1h).
+- **Reagendamento de job em retry quebrava com `invalid input syntax for
+  type bigint: "...7053"`.** O `expBackoff` aplicava jitter `Math.random()`
+  e o resultado float era somado a `Date.now()` na coluna BIGINT `run_at`.
+  Agora retorna `Math.floor(...)` em
+  [src/server/collector/queue.ts](src/server/collector/queue.ts). Sem o
+  fix, qualquer job que falhasse não conseguia reentrar na fila.
+- **Cliente "sumia" ao filtrar por controller** em
+  `listClientCoverage` / `clientCoverageHistogram` quando o mesmo MAC
+  aparecia em mais de um controller. O CTE `last_ts` agrupava só por
+  `client_mac`; corrigido para `(controller_id, site_id, client_mac)` em
+  [src/server/db/queries/health.ts](src/server/db/queries/health.ts).
+  Coerente com o índice único de `metrics_client_5m`.
+- **`Connect Timeout Error (timeout: 10000ms)` em controllers via VPN/
+  tunnel com TLS lento.** O `Agent` undici usava `connect.timeout`
+  default (10s), que cobre TCP **e** TLS handshake. Aumentado para 30s
+  via `HTTP_CONNECT_TIMEOUT_MS` em
+  [src/server/unifi/client.ts](src/server/unifi/client.ts). 30s é
+  defensivo sem mascarar problemas reais.
+- **`Client network socket disconnected before secure TLS connection
+  was established` (ECONNRESET no handshake).** Vários controllers
+  UniFi com firmware antigo (especialmente Network App classic
+  self-hosted) resetam o socket silenciosamente ao receber um
+  ClientHello TLS 1.3, sem enviar o alert `protocol_version`. O Node
+  22 default tenta 1.3 primeiro. Forçado `minVersion`/`maxVersion =
+  'TLSv1.2'` no `Agent` undici em
+  [src/server/unifi/client.ts](src/server/unifi/client.ts). TLS 1.2 é
+  universal nesse setor e o overhead de 1 RTT extra é desprezível para
+  um poll a cada 5min. Confirmado em campo: controller que dava
+  ECONNRESET em todos os endpoints passou a responder 302 normalmente.
+
+### Changed
+
+- `collectSite` agora usa `Promise.allSettled` por endpoint (devices /
+  clients / events) em vez de `Promise.all`. Falha em events não derruba
+  devices/clients, e vice-versa. Site só é marcado em erro quando devices
+  E clients ambos falham. Reduz perda de buckets em controllers com
+  conectividade instável.
+  ([src/server/collector/jobs/collect.ts](src/server/collector/jobs/collect.ts))
+
+### Documentation
+
+- Aviso em [docs/timescaledb-debian.md §7](docs/timescaledb-debian.md#7-configurar-pg_hbaconf-autenticação)
+  sobre a coluna USER em `pg_hba.conf` ser o nome do **role** (`metricas_app`),
+  não do banco — armadilha recorrente.
+- Aviso em [docs/timescaledb-debian.md §10](docs/timescaledb-debian.md#10-configurar-database_url-na-app)
+  sobre aspas simples na `DATABASE_URL` (o `&` da query string é interpretado
+  pelo bash como background job e corta a variável).
+- Cenário "cert autoassinado em rede interna" documentado: opções socket
+  Unix (preferível), CA distribuída (`verify-full`) e
+  `uselibpqcompat=true&sslmode=require` (libpq-compat — cifra sem verificar).
+- [.env.example](.env.example) expandido com os 4 cenários típicos de
+  `DATABASE_URL` (Docker, socket Unix local, TCP+TLS verify-full, TCP+TLS
+  libpq-compat).
+- Linhas novas na tabela de troubleshooting de [docs/deployment.md](docs/deployment.md#troubleshooting)
+  e [docs/timescaledb-debian.md §20](docs/timescaledb-debian.md#20-troubleshooting)
+  cobrindo `DEPTH_ZERO_SELF_SIGNED_CERT`, `pg_hba.conf rejects ... no encryption`,
+  USER errado no `pg_hba.conf` e `DATABASE_URL` cortada por `&` no shell.
+
 ## [2.0.0] — Migração para PostgreSQL + TimescaleDB
 
 ### BREAKING CHANGES

@@ -46,7 +46,7 @@ echo "JWT_SECRET=$(openssl rand -base64 64)" >> .env
 docker compose up -d
 ```
 
-Acesse `http://localhost:3000` e siga o setup wizard para definir a senha de admin e cadastrar o primeiro controller.
+Acesse `http://localhost:3002` e siga o setup wizard para definir a senha de admin e cadastrar o primeiro controller.
 
 > **Postgres em host dedicado?** Veja
 > [docs/timescaledb-debian.md](docs/timescaledb-debian.md) para instalação,
@@ -64,9 +64,9 @@ cp .env.example .env
 docker compose -f docker-compose.yml -f docker-compose.dev.yml up timescaledb -d
 
 npm run db:generate     # gera migrations Drizzle (apenas se mudou schema.ts)
-npm run dev             # API + scheduler em http://localhost:3000
+npm run dev             # API + scheduler em http://localhost:3002
                         # (migrations aplicadas automaticamente no boot)
-npm run dev:web         # Vite SPA em http://localhost:5173 (proxy para 3000)
+npm run dev:web         # Vite SPA em http://localhost:5173 (proxy para 3002)
 ```
 
 ### Scripts
@@ -91,10 +91,15 @@ npm run dev:web         # Vite SPA em http://localhost:5173 (proxy para 3000)
 
 Todas as variáveis estão em [`.env.example`](.env.example). Obrigatórias:
 
-- `DATABASE_URL` — connection string Postgres. Em Docker compose, aponta para o serviço `timescaledb` interno. Em bare-metal, aponta para o Postgres real.
+- `DATABASE_URL` — connection string Postgres. Em Docker compose, aponta para o serviço `timescaledb` interno. Em bare-metal, aponta para o Postgres real (socket Unix `?host=/var/run/postgresql` se for no mesmo host; TCP+TLS se for remoto). Envolva o valor em **aspas simples** no `.env` — `&` solto vira background job no bash.
 - `POSTGRES_PASSWORD` — usado pelo docker-compose para criar o role `metricas_app` no Postgres e referenciado em `DATABASE_URL`.
 - `MASTER_KEY` — 32 bytes em base64. Cifra credenciais dos controllers no banco. Trocar invalida senhas guardadas.
 - `JWT_SECRET` — segredo para assinar sessões.
+- `COLLECTOR_WORKERS` (opcional, default `1`) — workers paralelos da fila de jobs. Subir para `3`–`5` se você tem 10+ controllers, especialmente se algum tem timeout intermitente (com 1 worker, falha de 10s em um controller atrasa os demais). Workers compartilham a fila via `FOR UPDATE SKIP LOCKED`, sem duplicar jobs.
+
+> **Bare metal:** `npm run start` não carrega `.env` sozinho. Suba via `systemd`
+> (`EnvironmentFile=`) ou via PM2 com o [`ecosystem.config.cjs`](ecosystem.config.cjs)
+> incluído na raiz. Detalhes em [docs/deployment.md](docs/deployment.md).
 
 ## Backfill de histórico
 
@@ -128,13 +133,13 @@ API equivalente:
 
 ```bash
 # disparar backfill (precisa de sessão admin)
-curl -X POST http://localhost:3000/api/v1/controllers/{controllerId}/backfill \
+curl -X POST http://localhost:3002/api/v1/controllers/{controllerId}/backfill \
   -H 'content-type: application/json' \
   -b cookies.txt \
   -d '{"days": 30, "includeDaily": false}'
 
 # consultar status
-curl http://localhost:3000/api/v1/controllers/{controllerId}/backfill/status -b cookies.txt
+curl http://localhost:3002/api/v1/controllers/{controllerId}/backfill/status -b cookies.txt
 ```
 
 ## Documentação
