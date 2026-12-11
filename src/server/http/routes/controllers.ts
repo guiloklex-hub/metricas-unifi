@@ -1,3 +1,4 @@
+import type { UnifiClientPool } from '@server/collector/clients-pool.ts';
 import type { JobQueue } from '@server/collector/queue.ts';
 import type { DB } from '@server/db/client.ts';
 import { logAudit } from '@server/db/queries/audit.ts';
@@ -20,6 +21,8 @@ const updateControllerSchema = z.object({
   enabled: z.boolean().optional(),
   pollSeconds: z.number().int().min(60).max(3600).optional(),
   insecureTls: z.boolean().optional(),
+  // `null` re-arma o auto-detect na próxima coleta.
+  variant: z.enum(['unifi-os', 'classic']).nullable().optional(),
 });
 
 const backfillBodySchema = z.object({
@@ -34,6 +37,7 @@ const backfillBodySchema = z.object({
 export interface RegisterControllerRoutesOptions {
   db: DB;
   queue: JobQueue;
+  pool: UnifiClientPool;
   masterKey: string;
 }
 
@@ -41,7 +45,7 @@ export async function registerControllerRoutes(
   app: FastifyInstance,
   opts: RegisterControllerRoutesOptions,
 ): Promise<void> {
-  const { db, queue, masterKey } = opts;
+  const { db, queue, pool, masterKey } = opts;
 
   app.get('/api/v1/controllers', { preHandler: app.requireAdmin() }, async () => {
     return { ok: true, data: await listControllers(db) };
@@ -84,6 +88,17 @@ export async function registerControllerRoutes(
       reply.code(404).send({ ok: false, error: 'not_found' });
       return;
     }
+
+    // Configurações que afetam o cliente UniFi em memória (variant, TLS) exigem
+    // descartar a instância cacheada — senão o pool continua usando o variant
+    // antigo e o usuário não vê efeito até reiniciar o processo. Reagenda
+    // coleta imediata para validar a mudança.
+    const invalidatesClient = patch.variant !== undefined || patch.insecureTls !== undefined;
+    if (invalidatesClient) {
+      await pool.evict(id);
+      await queue.enqueue('collect', { controllerId: id }, undefined, { idempotencyKey: id });
+    }
+
     await logAudit(db, { action: 'controller.updated', target: id, metadata: patch });
     return { ok: true, data: await getController(db, id) };
   });
@@ -207,8 +222,8 @@ export async function registerControllerRoutes(
           variantHint: detectVariantHint(res),
         },
       });
-    } catch (err) {
-      // Não devolver err.message cru: pode vazar topologia interna em
+    } catch {
+      // Não devolver a mensagem do erro crua: pode vazar topologia interna em
       // ambientes onde o admin é compromissado (XSS via outro caminho).
       reply.code(422).send({ ok: false, error: 'unreachable' });
     } finally {

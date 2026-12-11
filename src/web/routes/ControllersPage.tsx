@@ -41,6 +41,7 @@ export function ControllersPage() {
                 controller={c}
                 onToggle={() => update.mutate({ id: c.id, patch: { enabled: !c.enabled } })}
                 onChangePoll={(pollSeconds) => update.mutate({ id: c.id, patch: { pollSeconds } })}
+                onChangeVariant={(variant) => update.mutate({ id: c.id, patch: { variant } })}
                 onDelete={() => {
                   if (confirm(`Excluir controller "${c.name}"?`)) remove.mutate(c.id);
                 }}
@@ -75,15 +76,18 @@ function ControllerRow({
   controller: c,
   onToggle,
   onChangePoll,
+  onChangeVariant,
   onDelete,
 }: {
   controller: ControllerPublic;
   onToggle: () => void;
   onChangePoll: (pollSeconds: number) => void;
+  onChangeVariant: (variant: 'unifi-os' | 'classic' | null) => void;
   onDelete: () => void;
 }) {
   const [editingPoll, setEditingPoll] = useState(false);
   const [pollDraft, setPollDraft] = useState(c.pollSeconds);
+  const [editingVariant, setEditingVariant] = useState(false);
 
   return (
     <li className="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -97,7 +101,45 @@ function ControllerRow({
           )}
         </p>
         <p className="truncate text-xs text-slate-500">
-          {c.baseUrl} · {c.variant ?? 'auto-detect'} ·{' '}
+          {c.baseUrl} ·{' '}
+          {editingVariant ? (
+            <>
+              <select
+                aria-label="Variant do controller"
+                defaultValue={c.variant ?? ''}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  const next = v === '' ? null : (v as 'unifi-os' | 'classic');
+                  onChangeVariant(next);
+                  setEditingVariant(false);
+                }}
+                className="rounded border border-slate-300 px-1 py-0 text-xs dark:border-slate-700 dark:bg-slate-950"
+              >
+                <option value="">auto-detect</option>
+                <option value="classic">classic</option>
+                <option value="unifi-os">unifi-os</option>
+              </select>{' '}
+              <button
+                type="button"
+                onClick={() => setEditingVariant(false)}
+                className="text-slate-500 hover:underline"
+              >
+                cancelar
+              </button>
+            </>
+          ) : (
+            <>
+              {c.variant ?? 'auto-detect'}{' '}
+              <button
+                type="button"
+                onClick={() => setEditingVariant(true)}
+                className="text-slate-500 hover:underline"
+              >
+                editar
+              </button>
+            </>
+          )}
+          {' · '}
           {editingPoll ? (
             <>
               <label htmlFor={`poll-${c.id}`}>poll </label>
@@ -259,10 +301,19 @@ function ControllerForm({
   const [apiKey, setApiKey] = useState('');
   const [insecureTls, setInsecureTls] = useState(false);
   const [pollSeconds, setPollSeconds] = useState(300);
+  const [variant, setVariant] = useState<'auto' | 'classic' | 'unifi-os'>('auto');
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    const common = { name, baseUrl, insecureTls, pollSeconds, enabled: true };
+    const variantValue = variant === 'auto' ? null : variant;
+    const common = {
+      name,
+      baseUrl,
+      insecureTls,
+      pollSeconds,
+      enabled: true,
+      variant: variantValue,
+    };
     if (authMode === 'local') {
       onSubmit({ ...common, authMode: 'local', username, password });
     } else {
@@ -351,15 +402,37 @@ function ControllerForm({
           onChange={(e) => setPollSeconds(Number(e.target.value))}
           required
         />
-        <label className="mt-6 inline-flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={insecureTls}
-            onChange={(e) => setInsecureTls(e.target.checked)}
-          />
-          Aceitar certificado TLS auto-assinado (UDM/UCK padrão)
-        </label>
+        <div>
+          <label
+            htmlFor="controller-variant"
+            className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300"
+          >
+            Variant
+          </label>
+          <select
+            id="controller-variant"
+            value={variant}
+            onChange={(e) => setVariant(e.target.value as 'auto' | 'classic' | 'unifi-os')}
+            className="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm shadow-sm dark:border-slate-700 dark:bg-slate-950"
+          >
+            <option value="auto">auto-detect (recomendado)</option>
+            <option value="classic">classic — Network App self-hosted (porta 8443)</option>
+            <option value="unifi-os">unifi-os — UDM/UCK/Cloud Key Gen2+ (porta 443)</option>
+          </select>
+          <p className="mt-1 text-xs text-slate-500">
+            Force quando o auto-detect falhar (raro, ocorre atrás de proxy/SSO).
+          </p>
+        </div>
       </div>
+
+      <label className="inline-flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={insecureTls}
+          onChange={(e) => setInsecureTls(e.target.checked)}
+        />
+        Aceitar certificado TLS auto-assinado (UDM/UCK padrão)
+      </label>
 
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 

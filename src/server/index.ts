@@ -30,12 +30,14 @@ async function main(): Promise<void> {
     masterKey: env.MASTER_KEY,
     retention5mDays: env.RETENTION_5M_DAYS,
     retention1hDays: env.RETENTION_1H_DAYS,
+    workers: env.COLLECTOR_WORKERS,
   });
   await startCollector(collector);
 
   const app = await buildApp({
     db,
     queue: collector.queue,
+    pool: collector.pool,
     logger,
     jwtSecret: env.JWT_SECRET,
     masterKey: env.MASTER_KEY,
